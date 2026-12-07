@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -26,6 +27,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewAPIUserLogOnlyCapturesTrustedPeerIdentityWithLoggingEnabled(t *testing.T) {
@@ -101,6 +104,124 @@ func TestNewAPIUserLogOnlyCapturesTrustedPeerIdentityWithLoggingEnabled(t *testi
 			}
 		})
 	}
+}
+
+func TestRequestLoggingMiddlewareSelectiveFilters(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name      string
+		models    []string
+		usernames []string
+		model     string
+		username  string
+		stream    bool
+		auth      bool
+		wantLog   bool
+	}{
+		{name: "no filters preserve full logging", model: "other-model", wantLog: true, auth: true},
+		{name: "model filter matches", models: []string{"gpt-5", "other-model"}, model: "other-model", wantLog: true, auth: true},
+		{name: "model filter excludes nonstream", models: []string{"gpt-5"}, model: "other-model", auth: true},
+		{name: "username filter matches trusted username", usernames: []string{"Ren\u00e9"}, model: "other-model", username: "Ren\u00e9", wantLog: true, auth: true},
+		{name: "username filter rejects unlisted username", usernames: []string{"another"}, model: "other-model", username: "Ren\u00e9", auth: true},
+		{name: "model and username filters both match", models: []string{"other-model"}, usernames: []string{"Ren\u00e9"}, model: "other-model", username: "Ren\u00e9", wantLog: true, auth: true},
+		{name: "combined filter rejects model mismatch", models: []string{"gpt-5"}, usernames: []string{"Ren\u00e9"}, model: "other-model", username: "Ren\u00e9", auth: true},
+		{name: "combined filter rejects username mismatch", models: []string{"other-model"}, usernames: []string{"another"}, model: "other-model", username: "Ren\u00e9", auth: true},
+		{name: "unmatched stream is not persisted", models: []string{"gpt-5"}, model: "other-model", stream: true, auth: true},
+		{name: "authentication failure is not captured", models: []string{"other-model"}, model: "other-model", auth: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			logsDir := t.TempDir()
+			logger := logging.NewFileRequestLogger(true, logsDir, "", 10)
+			filters := NewRequestLogFilterState(tc.models, tc.usernames)
+			router := gin.New()
+			router.Use(NewAPIUserLogContext("127.0.0.1"), RequestLoggingMiddleware(logger, filters))
+			router.POST("/v1/responses", func(c *gin.Context) {
+				assert.Empty(t, c.GetHeader(newAPIUserLogHeader))
+				assert.Empty(t, c.GetHeader(newAPIUserNameLogHeader))
+				if !tc.auth {
+					c.AbortWithStatus(http.StatusUnauthorized)
+					return
+				}
+				CaptureAuthenticatedRequestBody(c)
+				if tc.stream {
+					c.Header("Content-Type", "text/event-stream")
+					c.String(http.StatusOK, "data: {\"ok\":true}\n\n")
+					return
+				}
+				c.JSON(http.StatusOK, gin.H{"ok": true})
+			})
+			body := `{"model":"` + tc.model + `","input":[]}`
+			request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.RemoteAddr = "127.0.0.1:12345"
+			request.Header.Set(newAPIUserLogHeader, "42")
+			if tc.username != "" {
+				request.Header.Set(newAPIUserNameLogHeader, base64.RawURLEncoding.EncodeToString([]byte(tc.username)))
+			}
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			files, errGlob := filepath.Glob(filepath.Join(logsDir, "*.log"))
+			require.NoError(t, errGlob)
+			if !tc.wantLog {
+				assert.Empty(t, files)
+				if tc.stream {
+					assert.Contains(t, response.Body.String(), "data:")
+				}
+				return
+			}
+			require.Len(t, files, 1)
+			content, errRead := os.ReadFile(files[0])
+			require.NoError(t, errRead)
+			assert.Contains(t, string(content), body)
+			if tc.username != "" {
+				assert.Contains(t, string(content), logging.NewAPIUserLogField+": 42")
+				assert.Contains(t, string(content), logging.NewAPIUserNameLogField+": "+tc.username)
+				assert.NotContains(t, string(content), newAPIUserLogHeader)
+				assert.NotContains(t, string(content), newAPIUserNameLogHeader)
+			}
+		})
+	}
+}
+
+func TestRequestLogWebsocketModelFilterScansOnlyRequestFrames(t *testing.T) {
+	source, errSource := logging.NewFileBodySourceInDir(t.TempDir(), "websocket-filter")
+	require.NoError(t, errSource)
+	defer func() { require.NoError(t, source.Cleanup()) }()
+
+	part := func(event, payload string) []byte {
+		return []byte("Timestamp: 2026-12-07T00:00:00Z\nEvent: websocket.request\n" + event + "\nTimestamp: 2026-12-07T00:00:01Z\nEvent: websocket.response\n" + payload + "\n")
+	}
+	largeResponse := strings.Repeat("x", 2<<20)
+	require.NoError(t, source.AppendPart(part(`{"type":"response.create","model":"allowed"}`, largeResponse)))
+	assert.True(t, requestLogWebsocketModelMatches(source, nil, []string{"allowed"}))
+
+	require.NoError(t, source.AppendPart(part(`{"type":"response.create","model":"denied"}`, "small response")))
+	assert.False(t, requestLogWebsocketModelMatches(source, nil, []string{"allowed"}))
+	assert.False(t, requestLogWebsocketModelMatches(nil, []byte("Timestamp: now\nEvent: websocket.request\n{\"type\":\"response.create\"}\n"), []string{"allowed"}))
+}
+
+func TestRequestLogGeminiRouteModelFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logsDir := t.TempDir()
+	logger := logging.NewFileRequestLogger(true, logsDir, "", 10)
+	router := gin.New()
+	router.Use(RequestLoggingMiddleware(logger, NewRequestLogFilterState([]string{"gemini-2.5-pro"}, nil)))
+	router.POST("/v1beta/models/*action", func(c *gin.Context) {
+		CaptureAuthenticatedRequestBody(c)
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:generateContent", strings.NewReader(`{"contents":[]}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code)
+	files, errGlob := filepath.Glob(filepath.Join(logsDir, "*.log"))
+	require.NoError(t, errGlob)
+	assert.Len(t, files, 1)
 }
 
 func TestShouldSkipMethodForRequestLogging(t *testing.T) {

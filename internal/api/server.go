@@ -74,8 +74,9 @@ type Server struct {
 	accessManager *sdkaccess.Manager
 
 	// requestLogger is the request logger instance for dynamic configuration updates.
-	requestLogger logging.RequestLogger
-	loggerToggle  func(bool)
+	requestLogger         logging.RequestLogger
+	loggerToggle          func(bool)
+	requestLogFilterState *middleware.RequestLogFilterState
 
 	// configFilePath is the absolute path to the YAML config file for persistence.
 	configFilePath string
@@ -179,6 +180,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		currentPath:                  wd,
 		envManagementSecret:          envManagementSecret,
 		wsRoutes:                     make(map[string]struct{}),
+		requestLogFilterState:        middleware.NewRequestLogFilterState(cfg.RequestLogModels, cfg.RequestLogUsernames),
 		pluginHost:                   optionState.pluginHost,
 		exampleAPIKeySafeModeEnabled: optionState.exampleAPIKeySafeMode,
 	}
@@ -215,7 +217,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 			requestLogger = optionState.requestLoggerFactory(cfg, configFilePath)
 		}
 		if requestLogger != nil {
-			engine.Use(middleware.RequestLoggingMiddleware(requestLogger))
+			engine.Use(middleware.RequestLoggingMiddleware(requestLogger, s.requestLogFilterState))
 			if setter, ok := requestLogger.(interface{ SetEnabled(bool) }); ok {
 				toggle = setter.SetEnabled
 			}

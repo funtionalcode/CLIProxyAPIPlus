@@ -94,6 +94,14 @@ type SDKConfig struct {
 	// RequestLog enables or disables detailed request logging functionality.
 	RequestLog bool `yaml:"request-log" json:"request-log"`
 
+	// RequestLogModels limits detailed request logs to requests for these exact model names.
+	// An empty list leaves model selection unrestricted.
+	RequestLogModels []string `yaml:"request-log-models,omitempty" json:"request-log-models,omitempty"`
+
+	// RequestLogUsernames limits detailed request logs to these exact New API usernames.
+	// An empty list leaves username selection unrestricted.
+	RequestLogUsernames []string `yaml:"request-log-usernames,omitempty" json:"request-log-usernames,omitempty"`
+
 	// SuccessRequestLog enables writing successful (2xx) request logs with a "success-" prefix.
 	// Only effective when RequestLog is also enabled. Default is false.
 	SuccessRequestLog bool `yaml:"success-request-log" json:"success-request-log"`

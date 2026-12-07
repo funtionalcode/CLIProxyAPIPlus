@@ -1330,6 +1330,12 @@ observability:
     # Record proxy request/response logs. Management requests are excluded.
     request-log: false
 
+    # Optional exact-name filters for detailed request logs. Entries in each list are alternatives;
+    # when both lists are set, a request must match both. Empty lists keep logging unrestricted.
+    # These filters apply while request-log is enabled; request-log=false keeps error-only diagnostics.
+    request-log-models: []
+    request-log-usernames: []
+
   usage:
     # When false, disable in-memory usage statistics aggregation
     usage-statistics-enabled: false

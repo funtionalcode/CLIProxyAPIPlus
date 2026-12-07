@@ -10,7 +10,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -41,22 +43,29 @@ type RequestInfo struct {
 // It is designed to handle both standard and streaming responses, ensuring that logging operations do not block the client response.
 type ResponseWriterWrapper struct {
 	gin.ResponseWriter
-	body                *bytes.Buffer               // body is a buffer to store the response body for non-streaming responses.
-	isStreaming         bool                        // isStreaming indicates whether the response is a streaming type (e.g., text/event-stream).
-	streamWriter        logging.StreamingLogWriter  // streamWriter is a writer for handling streaming log entries.
-	chunkChannel        chan []byte                 // chunkChannel is a channel for asynchronously passing response chunks to the logger.
-	streamDone          chan struct{}               // streamDone signals when the streaming goroutine completes.
-	logger              logging.RequestLogger       // logger is the instance of the request logger service.
-	requestInfo         *RequestInfo                // requestInfo holds the details of the original request.
-	ginContext          *gin.Context                // ginContext holds the Gin request context for mid-stream error inspection.
-	statusCode          int                         // statusCode stores the HTTP status code of the response.
-	headers             map[string][]string         // headers stores the response headers.
-	logOnErrorOnly      bool                        // logOnErrorOnly enables logging only when an error response is detected.
-	deferredAPICapture  *logging.DeferredAPICapture // deferredAPICapture retains bounded upstream request/response attempts for error logs.
-	hijacked            bool                        // hijacked reports whether the underlying connection was hijacked.
-	panicked            bool                        // panicked records whether a handler panicked (even after committing a 2xx response).
-	finalized           bool                        // finalized prevents post-Finalize writes (e.g. outer recovery) from reopening stream writers.
-	firstChunkTimestamp time.Time                   // firstChunkTimestamp captures TTFB for streaming responses.
+	body                   *bytes.Buffer               // body is a buffer to store the response body for non-streaming responses.
+	isStreaming            bool                        // isStreaming indicates whether the response is a streaming type (e.g., text/event-stream).
+	streamWriter           logging.StreamingLogWriter  // streamWriter is a writer for handling streaming log entries.
+	chunkChannel           chan []byte                 // chunkChannel is a channel for asynchronously passing response chunks to the logger.
+	streamDone             chan struct{}               // streamDone signals when the streaming goroutine completes.
+	logger                 logging.RequestLogger       // logger is the instance of the request logger service.
+	requestInfo            *RequestInfo                // requestInfo holds the details of the original request.
+	ginContext             *gin.Context                // ginContext holds the Gin request context for mid-stream error inspection.
+	statusCode             int                         // statusCode stores the HTTP status code of the response.
+	headers                map[string][]string         // headers stores the response headers.
+	logOnErrorOnly         bool                        // logOnErrorOnly enables logging only when an error response is detected.
+	deferredAPICapture     *logging.DeferredAPICapture // deferredAPICapture retains bounded upstream request/response attempts for error logs.
+	hijacked               bool                        // hijacked reports whether the underlying connection was hijacked.
+	panicked               bool                        // panicked records whether a handler panicked (even after committing a 2xx response).
+	finalized              bool                        // finalized prevents post-Finalize writes (e.g. outer recovery) from reopening stream writers.
+	firstChunkTimestamp    time.Time                   // firstChunkTimestamp captures TTFB for streaming responses.
+	requestLogFilterActive bool
+	requestLogModelNames   []string
+	requestLogUsernames    []string
+	requestLogUsername     string
+	requestLogSelected     atomic.Bool
+	requestLogPending      bool
+	requestLogPendingWS    bool
 }
 
 // NewResponseWriterWrapper creates and initializes a new ResponseWriterWrapper.
@@ -91,6 +100,91 @@ func NewResponseWriterWrapper(w gin.ResponseWriter, logger logging.RequestLogger
 		logger:         logger,
 		requestInfo:    requestInfo,
 		headers:        make(map[string][]string),
+	}
+}
+
+func (w *ResponseWriterWrapper) setRequestLogFilter(models, usernames []string, username string) {
+	if w == nil || len(models) == 0 && len(usernames) == 0 {
+		return
+	}
+	w.requestLogFilterActive = true
+	w.requestLogModelNames = models
+	w.requestLogUsernames = usernames
+	w.requestLogUsername = username
+}
+
+func (w *ResponseWriterWrapper) requestLogUsernameMatches() bool {
+	return w == nil || len(w.requestLogUsernames) == 0 || slices.Contains(w.requestLogUsernames, w.requestLogUsername)
+}
+
+func (w *ResponseWriterWrapper) selectAuthenticatedRequest(c *gin.Context, model string) {
+	if w == nil || !w.requestLogFilterActive {
+		return
+	}
+	if !w.requestLogUsernameMatches() {
+		w.rejectRequestLogCapture(c)
+		return
+	}
+	if len(w.requestLogModelNames) == 0 {
+		w.requestLogSelected.Store(true)
+		return
+	}
+	if isResponsesWebsocketUpgrade(c.Request) {
+		w.requestLogPending = true
+		w.requestLogPendingWS = true
+		return
+	}
+	if strings.HasPrefix(strings.ToLower(c.Request.Header.Get("Content-Type")), "multipart/form-data") {
+		w.requestLogPending = true
+		return
+	}
+	w.selectRequestLogModel(c, model)
+}
+
+func (w *ResponseWriterWrapper) selectRequestLogModel(c *gin.Context, model string) {
+	if w == nil || !w.requestLogFilterActive || len(w.requestLogModelNames) == 0 {
+		return
+	}
+	w.requestLogPending = false
+	if model != "" && slices.Contains(w.requestLogModelNames, model) {
+		w.requestLogSelected.Store(true)
+		return
+	}
+	w.rejectRequestLogCapture(c)
+}
+
+func (w *ResponseWriterWrapper) rejectRequestLogCapture(c *gin.Context) {
+	if w == nil {
+		return
+	}
+	w.requestLogSelected.Store(false)
+	w.requestLogPending = false
+	w.requestLogPendingWS = false
+	if w.requestInfo != nil {
+		w.requestInfo.Body = nil
+		if capture := w.requestInfo.deferredBodyCapture; capture != nil {
+			capture.skipCapture = true
+			capture.Cleanup()
+		}
+	}
+	if w.body != nil {
+		w.body.Reset()
+	}
+	if c != nil {
+		cleanupFileBodySources(
+			extractFileBodySource(c, logging.WebsocketTimelineSourceContextKey),
+			extractFileBodySource(c, logging.APIRequestSourceContextKey),
+			extractFileBodySource(c, logging.APIResponseSourceContextKey),
+			extractFileBodySource(c, logging.APIWebsocketTimelineSourceContextKey),
+		)
+		for _, key := range []string{
+			logging.WebsocketTimelineSourceContextKey,
+			logging.APIRequestSourceContextKey,
+			logging.APIResponseSourceContextKey,
+			logging.APIWebsocketTimelineSourceContextKey,
+		} {
+			c.Set(key, nil)
+		}
 	}
 }
 
@@ -167,6 +261,9 @@ func (w *ResponseWriterWrapper) closeConnectionIfRequestBodyUnconsumed(statusCod
 }
 
 func (w *ResponseWriterWrapper) shouldBufferResponseBody() bool {
+	if w.requestLogFilterActive && !w.requestLogSelected.Load() {
+		return false
+	}
 	status := w.effectiveStatusCode()
 	apiErrors := extractAPIResponseErrors(w.ginContext)
 	if status < http.StatusBadRequest {
@@ -236,7 +333,7 @@ func (w *ResponseWriterWrapper) WriteHeader(statusCode int) {
 	w.isStreaming = w.detectStreaming(contentType) || w.streamWriter != nil
 
 	// Initialize the streaming writer once and refresh uncommitted status updates.
-	if !w.finalized && w.isStreaming && w.logger != nil && w.logger.IsEnabled() {
+	if !w.finalized && w.isStreaming && w.logger != nil && w.logger.IsEnabled() && (!w.requestLogFilterActive || w.requestLogSelected.Load()) {
 		if w.streamWriter == nil {
 			if !w.panicked && isUnroutedNotFound(w.ginContext, statusCode, extractAPIResponseErrors(w.ginContext)) {
 				w.isStreaming = false
@@ -378,6 +475,17 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 		defer w.requestInfo.deferredBodyCapture.Cleanup()
 	}
 	defer w.closeDeferredAPICapture(c)
+	if w.requestLogFilterActive && w.requestLogPendingWS && len(w.requestLogModelNames) > 0 {
+		if requestLogWebsocketModelMatches(w.extractWebsocketTimelineSource(c), w.extractWebsocketTimeline(c), w.requestLogModelNames) {
+			w.requestLogSelected.Store(true)
+		} else {
+			w.rejectRequestLogCapture(c)
+		}
+	}
+	if w.requestLogFilterActive && !w.requestLogSelected.Load() {
+		w.rejectRequestLogCapture(c)
+		return w.discardStreamingLogWriter()
+	}
 	if w.logger == nil {
 		return nil
 	}

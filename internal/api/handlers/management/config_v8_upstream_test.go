@@ -10,6 +10,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfigV8SharedUpstreamRoundTrip(t *testing.T) {
@@ -71,4 +73,46 @@ func TestConfigV8SharedUpstreamRoundTrip(t *testing.T) {
 	if errLoad != nil || loaded.ClaudeHeaderDefaults.Timezone != "" {
 		t.Fatalf("deleted upstream fields did not return to defaults: %v", errLoad)
 	}
+}
+
+func TestConfigV8RequestLogSelectorCapabilityAndPatch(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	raw := "port: 8317\n"
+	require.NoError(t, os.WriteFile(file, []byte(raw), 0600))
+	cfg, errLoad := config.LoadConfig(file)
+	require.NoError(t, errLoad)
+	h := &Handler{cfg: cfg, configFilePath: file}
+	router := gin.New()
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		router.Handle(method, "/v8/management/config/*path", h.ConfigV8)
+	}
+
+	get := httptest.NewRecorder()
+	router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/v8/management/config/observability/logs", nil))
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.Contains(t, get.Body.String(), `"request-log":false`)
+	assert.Contains(t, get.Body.String(), `"request-log-models":[]`)
+	assert.Contains(t, get.Body.String(), `"request-log-usernames":[]`)
+	assert.NotEmpty(t, get.Header().Get("ETag"))
+	assert.Equal(t, "no-store", get.Header().Get("Cache-Control"))
+	saved, errRead := os.ReadFile(file)
+	require.NoError(t, errRead)
+	assert.Equal(t, raw, string(saved), "capability GET must not persist projected defaults")
+
+	patch := httptest.NewRequest(http.MethodPatch, "/v8/management/config/observability/logs", strings.NewReader(`{"request-log-models":["gpt-5"],"request-log-usernames":["Ren\u00e9"]}`))
+	patch.Header.Set("If-Match", get.Header().Get("ETag"))
+	updated := httptest.NewRecorder()
+	router.ServeHTTP(updated, patch)
+	require.Equal(t, http.StatusOK, updated.Code, updated.Body.String())
+	loaded, errLoad := config.LoadConfig(file)
+	require.NoError(t, errLoad)
+	assert.False(t, loaded.RequestLog, "omitted sibling request-log keeps its default")
+	assert.Equal(t, []string{"gpt-5"}, loaded.RequestLogModels)
+	assert.Equal(t, []string{"Ren\u00e9"}, loaded.RequestLogUsernames)
+
+	stalePatch := httptest.NewRequest(http.MethodPatch, "/v8/management/config/observability/logs", strings.NewReader(`{"request-log":true}`))
+	stalePatch.Header.Set("If-Match", get.Header().Get("ETag"))
+	stale := httptest.NewRecorder()
+	router.ServeHTTP(stale, stalePatch)
+	assert.Equal(t, http.StatusPreconditionFailed, stale.Code)
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -803,6 +804,7 @@ func (h *OpenAIAPIHandler) ImagesGenerations(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
+	middleware.SetRequestLogModel(c, imageModel)
 	if rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
@@ -920,6 +922,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromMultipart(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
+	middleware.SetRequestLogModel(c, imageModel)
 	if rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}
@@ -1096,6 +1099,7 @@ func (h *OpenAIAPIHandler) imagesEditsFromJSON(c *gin.Context) {
 	if imageModel == "" {
 		imageModel = defaultImagesToolModel
 	}
+	middleware.SetRequestLogModel(c, imageModel)
 	if rejectUnsupportedImagesModel(c, imageModel) {
 		return
 	}

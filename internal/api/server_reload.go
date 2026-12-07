@@ -64,6 +64,9 @@ func (s *Server) UpdateClientsContext(ctx context.Context, cfg *config.Config) b
 		return false
 	}
 	cfg = cfg.CloneForRuntime()
+	if s.requestLogFilterState != nil {
+		s.requestLogFilterState.Set(cfg.RequestLogModels, cfg.RequestLogUsernames)
+	}
 	// Reconstruct old config from YAML snapshot to avoid reference sharing issues
 	var oldCfg *config.Config
 	s.cfgMu.RLock()

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
@@ -29,13 +30,14 @@ const (
 	maxDeferredErrorRequestBodyBytes           int64  = 128 << 20 // 128 MiB: spooled-to-disk cap for large request bodies
 	maxCapturedZstdWindowBytes                        = 8 << 20
 	authenticatedRequestBodyCapturerContextKey string = "CPA_AUTHENTICATED_REQUEST_BODY_CAPTURER"
+	requestLogFilterWrapperContextKey          string = "CPA_REQUEST_LOG_FILTER_WRAPPER"
 )
 
 // RequestLoggingMiddleware creates a Gin middleware that logs HTTP requests and responses.
 // It captures detailed information about the request and response, including headers and body,
 // and uses the provided RequestLogger to record this data. When full request logging is disabled,
 // large and unknown-size bodies are spooled to disk and retained only for error logs.
-func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
+func RequestLoggingMiddleware(logger logging.RequestLogger, filterStates ...*RequestLogFilterState) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if logger == nil {
 			c.Next()
@@ -69,12 +71,24 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		if loggerEnabled {
 			if id := c.GetString(newAPIUserLogContextKey); id != "" {
 				requestInfo.Headers[logging.NewAPIUserLogField] = []string{id}
+				if username := c.GetString(newAPIUserNameLogContextKey); username != "" {
+					requestInfo.Headers[logging.NewAPIUserNameLogField] = []string{username}
+				}
 			}
 		}
 
 		// Create response writer wrapper
 		wrapper := NewResponseWriterWrapper(c.Writer, logger, requestInfo)
 		wrapper.ginContext = c
+		var filterState *RequestLogFilterState
+		if len(filterStates) > 0 {
+			filterState = filterStates[0]
+		}
+		models, usernames := filterState.snapshot()
+		if loggerEnabled {
+			wrapper.setRequestLogFilter(models, usernames, c.GetString(newAPIUserNameLogContextKey))
+		}
+		c.Set(requestLogFilterWrapperContextKey, wrapper)
 		if !loggerEnabled {
 			wrapper.logOnErrorOnly = true
 			deferredAPICapture := logging.NewDeferredAPICapture()
@@ -85,20 +99,38 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 		c.Writer = wrapper
 		attachRequestLogSources(c, logger, loggerEnabled && hasMatchedRoute)
 		deferredCapture := attachDeferredRequestBodyCapture(c.Request, logger, requestInfo, false, false)
-		if captureBody {
+		filterActive := wrapper.requestLogFilterActive
+		if captureBody || filterActive {
 			c.Set(authenticatedRequestBodyCapturerContextKey, func() {
-				if deferredCapture != nil && deferredCapture.bytesRead == 0 {
-					c.Request.Body = deferredCapture.body
-					requestInfo.deferredBodyCapture = nil
-					deferredCapture.Cleanup()
-					deferredCapture = nil
+				if filterActive && !wrapper.requestLogUsernameMatches() {
+					wrapper.rejectRequestLogCapture(c)
+					return
 				}
-				if errCapture := captureRequestInfoBody(c, requestInfo); errCapture != nil {
-					var maxBytesErr *http.MaxBytesError
-					if errors.As(errCapture, &maxBytesErr) {
-						c.Header("Connection", "close")
-						c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": errCapture.Error()})
+				if captureBody {
+					if deferredCapture != nil && deferredCapture.bytesRead == 0 {
+						c.Request.Body = deferredCapture.body
+						requestInfo.deferredBodyCapture = nil
+						deferredCapture.Cleanup()
+						deferredCapture = nil
 					}
+					if errCapture := captureRequestInfoBody(c, requestInfo); errCapture != nil {
+						var maxBytesErr *http.MaxBytesError
+						if errors.As(errCapture, &maxBytesErr) {
+							c.Header("Connection", "close")
+							c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": errCapture.Error()})
+						}
+						return
+					}
+				}
+				if filterActive {
+					model := requestLogRouteModel(c)
+					if model == "" && captureBody {
+						result := ojson.GetBytesNoCopy(requestInfo.Body, "model")
+						if ojson.ValidBytes(requestInfo.Body) && result.Type == ojson.String {
+							model = strings.TrimSpace(result.String())
+						}
+					}
+					wrapper.selectAuthenticatedRequest(c, model)
 				}
 			})
 		}
@@ -130,6 +162,18 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 	}
 }
 
+func requestLogRouteModel(c *gin.Context) string {
+	if c == nil || c.Request == nil || c.Request.Method != http.MethodPost || c.FullPath() != "/v1beta/models/*action" {
+		return ""
+	}
+	action := strings.TrimPrefix(c.Param("action"), "/")
+	model, method, found := strings.Cut(action, ":")
+	if !found || model == "" || method == "" || strings.Contains(method, ":") {
+		return ""
+	}
+	return model
+}
+
 func isAbortHandlerPanic(recovered any) bool {
 	err, ok := recovered.(error)
 	return ok && errors.Is(err, http.ErrAbortHandler)
@@ -155,6 +199,21 @@ func CaptureAuthenticatedRequestBody(c *gin.Context) {
 		return
 	}
 	capturer()
+}
+
+// SetRequestLogModel annotates a request whose model is available only after
+// the authenticated handler parses a multipart request.
+func SetRequestLogModel(c *gin.Context, model string) {
+	if c == nil {
+		return
+	}
+	value, exists := c.Get(requestLogFilterWrapperContextKey)
+	if !exists {
+		return
+	}
+	if wrapper, ok := value.(*ResponseWriterWrapper); ok && wrapper != nil {
+		wrapper.selectRequestLogModel(c, strings.TrimSpace(model))
+	}
 }
 
 type deferredRequestBodyCapture struct {

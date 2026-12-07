@@ -221,6 +221,12 @@ error-logs-max-files: 10
 # When true, enable detailed request logging. All requests are saved as log files.
 request-log: false
 
+# Optional exact-name filters for detailed request logs. Entries in each list are alternatives;
+# when both lists are set, a request must match both. Empty lists keep logging unrestricted.
+# These filters apply while request-log is enabled; request-log=false keeps error-only diagnostics.
+request-log-models: []
+request-log-usernames: []
+
 # When true (and request-log is also true), save successful (2xx) request logs with "success-" prefix.
 # Default is false. Only effective when request-log is enabled.
 success-request-log: false

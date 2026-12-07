@@ -68,6 +68,16 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 		}
 		value := configV8Node(root, parts)
 		if value == nil {
+			if !yamlRequest && strings.Join(parts, "/") == "observability/logs" {
+				c.Header("Cache-Control", "no-store")
+				c.Header("ETag", configV8ETag(diskHash))
+				c.JSON(http.StatusOK, gin.H{
+					"request-log":           false,
+					"request-log-models":    []string{},
+					"request-log-usernames": []string{},
+				})
+				return
+			}
 			c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 			return
 		}
@@ -81,6 +91,21 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 		if err = value.Decode(&result); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "decode_failed"})
 			return
+		}
+		if strings.Join(parts, "/") == "observability/logs" {
+			logs, ok := result.(map[string]any)
+			if !ok {
+				logs = make(map[string]any)
+			}
+			if logs["request-log"] == nil {
+				logs["request-log"] = false
+			}
+			for _, key := range []string{"request-log-models", "request-log-usernames"} {
+				if logs[key] == nil {
+					logs[key] = []string{}
+				}
+			}
+			result = logs
 		}
 		c.JSON(http.StatusOK, result)
 		return

@@ -40,7 +40,10 @@ var (
 )
 
 // NewAPIUserLogField is log-only metadata. Spaces prevent it from being a wire header.
-const NewAPIUserLogField = "New API User ID"
+const (
+	NewAPIUserLogField     = "New API User ID"
+	NewAPIUserNameLogField = "New API User Name"
+)
 
 const (
 	WebsocketTimelineSourceContextKey    = "WEBSOCKET_TIMELINE_SOURCE"
