@@ -32,18 +32,21 @@ func TestNewAPIUserLogOnlyCapturesTrustedPeerIdentityWithLoggingEnabled(t *testi
 	const trustedPeer = "172.20.0.4"
 	for _, tc := range []struct {
 		name, trustedPeer, remoteAddr, userID, legacyID, forwardedFor, body string
+		loggingEnabled                                                      bool
 		wantIdentity                                                        string
 	}{
-		{"trusted peer", trustedPeer, trustedPeer + ":1234", "42", "legacy-user", "198.51.100.7", `{"text":"New API User ID: 99"}`, "42"},
-		{"forwarded spoof", trustedPeer, "198.51.100.8:1234", "42", "", trustedPeer, `{}`, ""},
-		{"body spoof", trustedPeer, trustedPeer + ":1234", "", "", "", `{"text":"New API User ID: 42"}`, ""},
-		{"legacy header spoof", trustedPeer, "198.51.100.8:1234", "", "42", "", `{}`, ""},
-		{"no trusted peer configured", "", trustedPeer + ":1234", "42", "", "", `{}`, ""},
-		{"invalid user id", trustedPeer, trustedPeer + ":1234", "042", "", "", `{}`, ""},
+		{"trusted peer", trustedPeer, trustedPeer + ":1234", "42", "legacy-user", "198.51.100.7", `{"text":"New API User ID: 99"}`, true, "42"},
+		{"forwarded spoof", trustedPeer, "198.51.100.8:1234", "42", "", trustedPeer, `{}`, true, ""},
+		{"body spoof", trustedPeer, trustedPeer + ":1234", "", "", "", `{"text":"New API User ID: 42"}`, true, ""},
+		{"legacy header spoof", trustedPeer, "198.51.100.8:1234", "", "42", "", `{}`, true, ""},
+		{"no trusted peer configured", "", trustedPeer + ":1234", "42", "", "", `{}`, true, ""},
+		{"invalid trusted peer", "not-an-ip", trustedPeer + ":1234", "42", "", "", `{}`, true, ""},
+		{"invalid user id", trustedPeer, trustedPeer + ":1234", "042", "", "", `{}`, true, ""},
+		{"logging disabled", trustedPeer, trustedPeer + ":1234", "42", "", "", `{}`, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			logger := logging.NewFileRequestLogger(true, dir, dir, 10)
+			logger := logging.NewFileRequestLogger(tc.loggingEnabled, dir, dir, 10)
 			router := gin.New()
 			router.Use(NewAPIUserLogContext(tc.trustedPeer), RequestLoggingMiddleware(logger))
 			router.POST("/v1/chat/completions", func(c *gin.Context) {
