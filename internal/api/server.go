@@ -200,7 +200,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 
 	// Add middleware
-	engine.Use(middleware.NewAPIUserLogContext(os.Getenv("CPA_NEW_API_LOG_SECRET")))
+	engine.Use(middleware.NewAPIUserLogContext(os.Getenv("CPA_NEW_API_LOG_TRUSTED_PEER")))
 	engine.Use(logging.GinLogrusLogger())
 	engine.Use(logging.CPATraceIDMiddleware())
 	engine.Use(s.maxRequestBodyBytesMiddleware())

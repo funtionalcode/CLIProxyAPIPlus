@@ -28,32 +28,41 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 )
 
-func TestNewAPIUserLogOnlyCapturesSignedIdentityWithLoggingEnabled(t *testing.T) {
-	const signed = "42.528a7d1b018c96d199268c815744dbf6475acb737f5d2ab7b401974cbcee1fc4"
+func TestNewAPIUserLogOnlyCapturesTrustedPeerIdentityWithLoggingEnabled(t *testing.T) {
+	const trustedPeer = "172.20.0.4"
 	for _, tc := range []struct {
-		name, claim, requestID string
-		enabled, wantIdentity  bool
+		name, trustedPeer, remoteAddr, userID, legacyID, forwardedFor, body string
+		wantIdentity                                                        string
 	}{
-		{"verified", signed, "gateway-request", true, true},
-		{"forged", "99." + strings.Split(signed, ".")[1], "gateway-request", true, false},
-		{"wrong request", signed, "other-request", true, false},
-		{"logging disabled", signed, "gateway-request", false, false},
+		{"trusted peer", trustedPeer, trustedPeer + ":1234", "42", "legacy-user", "198.51.100.7", `{"text":"New API User ID: 99"}`, "42"},
+		{"forwarded spoof", trustedPeer, "198.51.100.8:1234", "42", "", trustedPeer, `{}`, ""},
+		{"body spoof", trustedPeer, trustedPeer + ":1234", "", "", "", `{"text":"New API User ID: 42"}`, ""},
+		{"legacy header spoof", trustedPeer, "198.51.100.8:1234", "", "42", "", `{}`, ""},
+		{"no trusted peer configured", "", trustedPeer + ":1234", "42", "", "", `{}`, ""},
+		{"invalid user id", trustedPeer, trustedPeer + ":1234", "042", "", "", `{}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			logger := logging.NewFileRequestLogger(tc.enabled, dir, dir, 10)
+			logger := logging.NewFileRequestLogger(true, dir, dir, 10)
 			router := gin.New()
-			router.Use(NewAPIUserLogContext("fixture-secret"), RequestLoggingMiddleware(logger))
+			router.Use(NewAPIUserLogContext(tc.trustedPeer), RequestLoggingMiddleware(logger))
 			router.POST("/v1/chat/completions", func(c *gin.Context) {
-				if c.GetHeader(signedNewAPIUserHeader) != "" || c.GetHeader(newAPIUserLogHeader) != "" {
+				if c.GetHeader(legacyNewAPIUserLogHeader) != "" || c.GetHeader(newAPIUserLogHeader) != "" {
 					t.Error("identity headers reached the provider handler")
 				}
 				c.JSON(http.StatusBadRequest, gin.H{"error": "fixture"})
 			})
-			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"fixture"}`))
-			req.Header.Set("X-Oneapi-Request-Id", tc.requestID)
-			req.Header.Set(signedNewAPIUserHeader, tc.claim)
-			req.Header.Set(newAPIUserLogHeader, "99")
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
+			req.RemoteAddr = tc.remoteAddr
+			if tc.userID != "" {
+				req.Header.Set(newAPIUserLogHeader, tc.userID)
+			}
+			if tc.legacyID != "" {
+				req.Header.Set(legacyNewAPIUserLogHeader, tc.legacyID)
+			}
+			if tc.forwardedFor != "" {
+				req.Header.Set("X-Forwarded-For", tc.forwardedFor)
+			}
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, req)
 			files, err := filepath.Glob(filepath.Join(dir, "*.log"))
@@ -64,9 +73,28 @@ func TestNewAPIUserLogOnlyCapturesSignedIdentityWithLoggingEnabled(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(content), logging.NewAPIUserLogField+": 42\n") != tc.wantIdentity ||
-				strings.Contains(string(content), newAPIUserLogHeader+": 99") || strings.Contains(string(content), tc.claim) {
-				t.Error("request log persisted incorrect gateway identity metadata")
+			logText := string(content)
+			headerStart := strings.Index(logText, "=== HEADERS ===\n")
+			if headerStart < 0 {
+				t.Fatal("request log has no headers section")
+			}
+			logText = logText[headerStart+len("=== HEADERS ===\n"):]
+			if headerEnd := strings.Index(logText, "\n\n"); headerEnd >= 0 {
+				logText = logText[:headerEnd]
+			}
+			gotIdentity := ""
+			for _, line := range strings.Split(logText, "\n") {
+				if strings.HasPrefix(line, logging.NewAPIUserLogField+": ") {
+					gotIdentity = line
+				}
+			}
+			wantIdentity := ""
+			if tc.wantIdentity != "" {
+				wantIdentity = logging.NewAPIUserLogField + ": " + tc.wantIdentity
+			}
+			if gotIdentity != wantIdentity ||
+				strings.Contains(logText, legacyNewAPIUserLogHeader) || strings.Contains(logText, newAPIUserLogHeader) {
+				t.Errorf("request log persisted incorrect gateway identity metadata: %q", logText)
 			}
 		})
 	}
