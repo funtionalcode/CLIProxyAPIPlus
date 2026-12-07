@@ -66,6 +66,11 @@ func RequestLoggingMiddleware(logger logging.RequestLogger) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if loggerEnabled {
+			if id := c.GetString(newAPIUserLogContextKey); id != "" {
+				requestInfo.Headers[logging.NewAPIUserLogField] = []string{id}
+			}
+		}
 
 		// Create response writer wrapper
 		wrapper := NewResponseWriterWrapper(c.Writer, logger, requestInfo)

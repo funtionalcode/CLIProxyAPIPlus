@@ -39,6 +39,9 @@ var (
 	sanitizeFilenameMultiHyphenPattern  = regexp.MustCompile(`-+`)
 )
 
+// NewAPIUserLogField is log-only metadata. Spaces prevent it from being a wire header.
+const NewAPIUserLogField = "New API User ID"
+
 const (
 	WebsocketTimelineSourceContextKey    = "WEBSOCKET_TIMELINE_SOURCE"
 	APIRequestSourceContextKey           = "API_REQUEST_SOURCE"

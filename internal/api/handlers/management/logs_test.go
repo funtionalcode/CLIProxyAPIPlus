@@ -19,6 +19,47 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
+func TestNewAPIUserRequestLogsMatchOnlyRecordedIdentity(t *testing.T) {
+	dir := t.TempDir()
+	for name, header := range map[string]string{
+		"model-request-a.log":         "New API User ID: 42\n",
+		"success-model-request-a.log": "New API User ID: 42\n",
+		"error-request-b.log":         "New API User ID: 420\n",
+		"old-request.log":             "X-New-Api-User-Id: 42\n",
+	} {
+		content := "=== REQUEST INFO ===\nMethod: POST\n\n=== HEADERS ===\n" + header +
+			"\n=== REQUEST BODY ===\nNew API User ID: 42\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newLogsTestHandler(dir, true)
+	router := gin.New()
+	router.GET("/requests", h.ListNewAPIUserRequestLogs)
+	router.GET("/requests/file/:name", h.DownloadNewAPIUserRequestLog)
+	for _, tc := range []struct {
+		path string
+		code int
+		want string
+	}{
+		{"/requests?new_api_user_id=42", 200, `"name":"model-request-a.log"`},
+		{"/requests?new_api_user_id=420", 200, `"name":"error-request-b.log"`},
+		{"/requests?new_api_user_id=%2B42", 400, `"error"`},
+		{"/requests/file/model-request-a.log?new_api_user_id=42", 200, "=== REQUEST BODY ==="},
+		{"/requests/file/old-request.log?new_api_user_id=42", 404, `"error"`},
+		{"/requests/file/error-request-b.log?new_api_user_id=42", 404, `"error"`},
+	} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if recorder.Code != tc.code || !strings.Contains(recorder.Body.String(), tc.want) {
+			t.Errorf("%s: status %d, body %q", tc.path, recorder.Code, recorder.Body.String())
+		}
+		if strings.HasPrefix(tc.path, "/requests?") && tc.code == 200 && !strings.Contains(recorder.Body.String(), `"total":1`) {
+			t.Errorf("%s matched additional logs: %q", tc.path, recorder.Body.String())
+		}
+	}
+}
+
 func TestDecodeLogCursorRejectsUnsafeFiles(t *testing.T) {
 	unsafeNames := []string{
 		"",

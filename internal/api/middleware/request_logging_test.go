@@ -28,6 +28,50 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 )
 
+func TestNewAPIUserLogOnlyCapturesSignedIdentityWithLoggingEnabled(t *testing.T) {
+	const signed = "42.528a7d1b018c96d199268c815744dbf6475acb737f5d2ab7b401974cbcee1fc4"
+	for _, tc := range []struct {
+		name, claim, requestID string
+		enabled, wantIdentity  bool
+	}{
+		{"verified", signed, "gateway-request", true, true},
+		{"forged", "99." + strings.Split(signed, ".")[1], "gateway-request", true, false},
+		{"wrong request", signed, "other-request", true, false},
+		{"logging disabled", signed, "gateway-request", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logger := logging.NewFileRequestLogger(tc.enabled, dir, dir, 10)
+			router := gin.New()
+			router.Use(NewAPIUserLogContext("fixture-secret"), RequestLoggingMiddleware(logger))
+			router.POST("/v1/chat/completions", func(c *gin.Context) {
+				if c.GetHeader(signedNewAPIUserHeader) != "" || c.GetHeader(newAPIUserLogHeader) != "" {
+					t.Error("identity headers reached the provider handler")
+				}
+				c.JSON(http.StatusBadRequest, gin.H{"error": "fixture"})
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"fixture"}`))
+			req.Header.Set("X-Oneapi-Request-Id", tc.requestID)
+			req.Header.Set(signedNewAPIUserHeader, tc.claim)
+			req.Header.Set(newAPIUserLogHeader, "99")
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, req)
+			files, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("request logs: %v (%v)", files, err)
+			}
+			content, err := os.ReadFile(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(content), logging.NewAPIUserLogField+": 42\n") != tc.wantIdentity ||
+				strings.Contains(string(content), newAPIUserLogHeader+": 99") || strings.Contains(string(content), tc.claim) {
+				t.Error("request log persisted incorrect gateway identity metadata")
+			}
+		})
+	}
+}
+
 func TestShouldSkipMethodForRequestLogging(t *testing.T) {
 	tests := []struct {
 		name string
