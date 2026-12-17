@@ -22,6 +22,9 @@ type auditEvent struct {
 	Timestamp  int64  `json:"timestamp"`
 	Action     string `json:"action"`
 	Button     string `json:"button,omitempty"`
+	AuthFile   string `json:"authFile,omitempty"`
+	AuthIndex  string `json:"authIndex,omitempty"`
+	AuthCount  int    `json:"authCount,omitempty"`
 	Method     string `json:"method"`
 	Route      string `json:"route"`
 	ClientIP   string `json:"clientIp"`
@@ -130,6 +133,8 @@ func (f auditFilter) matches(event auditEvent) bool {
 	}
 	return f.query == "" || strings.Contains(strings.ToLower(event.Action), f.query) ||
 		strings.Contains(event.Button, f.query) ||
+		strings.Contains(strings.ToLower(event.AuthFile), f.query) ||
+		strings.Contains(strings.ToLower(event.AuthIndex), f.query) ||
 		strings.Contains(strings.ToLower(event.Route), f.query) ||
 		strings.Contains(strings.ToLower(event.ClientIP), f.query)
 }

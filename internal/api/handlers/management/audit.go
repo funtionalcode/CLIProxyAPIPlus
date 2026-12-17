@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 )
@@ -12,7 +13,28 @@ import (
 const (
 	auditReadOnlyCall   = "management.audit.readOnlyCall"
 	auditUpstreamStatus = "management.audit.upstreamStatus"
+	auditAuthFile       = "management.audit.authFile"
+	auditAuthIndex      = "management.audit.authIndex"
+	auditAuthCount      = "management.audit.authCount"
 )
+
+// Only accept display identifiers from the resolved credential, never selectors,
+// labels, raw runtime IDs or arbitrary metadata supplied by the caller.
+var (
+	auditFilePattern   = regexp.MustCompile(`(?i)^[\p{L}\p{N}_@+.-][\p{L}\p{N}_@+.() -]*\.json$`)
+	auditIndexPattern  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
+	auditSecretPattern = regexp.MustCompile(`(?i)sk-|sess-|ghp_|github_pat_|AIza|hf_|pk_|rk_|eyJ|bearer|token|secret|api[-_ ]?key|[a-z0-9]{40,}`)
+)
+
+func setAuditCredential(c *gin.Context, file, index string) {
+	file = strings.TrimSpace(file)
+	if len(file) <= 255 && auditFilePattern.MatchString(file) && !auditSecretPattern.MatchString(file) {
+		c.Set(auditAuthFile, file)
+	}
+	if auditIndexPattern.MatchString(index) && !auditSecretPattern.MatchString(index) {
+		c.Set(auditAuthIndex, index)
+	}
+}
 
 func managementRoute(c *gin.Context) string {
 	return strings.TrimPrefix(strings.TrimPrefix(c.FullPath(), "/v0/management"), "/v8/management")
@@ -177,6 +199,11 @@ func (h *Handler) recordAudit(c *gin.Context, clientIP string, started time.Time
 	event := auditEvent{
 		Timestamp: started.Unix(), Action: action, Button: auditButton(c, action), Method: c.Request.Method,
 		Route: c.FullPath(), ClientIP: clientIP, Status: status, DurationMS: time.Since(started).Milliseconds(),
+	}
+	if action == "credential" {
+		event.AuthFile = c.GetString(auditAuthFile)
+		event.AuthIndex = c.GetString(auditAuthIndex)
+		event.AuthCount = c.GetInt(auditAuthCount)
 	}
 	if err := h.appendAuditEvent(event); err != nil {
 		log.WithError(err).Error("management: could not persist audit event")

@@ -166,7 +166,8 @@ retain the corresponding business operation's fields.
 `GET /v8/management/observability/logs/audit` requires management access. It returns
 `items`, `page`, `pageSize`, `total` and `totalPages`. Use `page` (starting at 1),
 `page_size` (1–100), `method`, `result` (`success` or `failure`), `q` (case-insensitive
-substring of action, button ID, route or source IP) and inclusive `from`/`to` (Unix seconds or RFC 3339).
+substring of action, button ID, credential filename or index, route or source IP)
+and inclusive `from`/`to` (Unix seconds or RFC 3339).
 
 Events cover built-in management writes, access denials, OAuth starts and sensitive
 downloads on both management API versions. Ordinary reads, dedicated quota fetches
@@ -181,6 +182,12 @@ It is an advisory client label from `X-CPAMP-Audit-Button`, accepted only for kn
 controls on matching routes and never on authentication failures. It does not prove
 who made the request or override the action or status. A single click can produce
 multiple events, one per audited request.
+
+Credential status changes may include `authFile` (display-safe JSON filename) and
+`authIndex` from the credential resolved by CPA. A plugin source file update reports
+`authCount` (number of updated runtime credentials) instead of a single index.
+Batch controls retain one event per PATCH. Older events, denied requests and
+unresolved targets have no credential fields.
 
 The last 10,000 events are kept in `audit/events.db` under the CPA log directory.
 Logging is independent of request and file logging. Clearing application logs leaves

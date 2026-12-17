@@ -11,6 +11,8 @@ import (
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"go.etcd.io/bbolt"
 )
 
@@ -24,6 +26,85 @@ func queryAuditStore(t *testing.T, h *Handler, query string, status int) string 
 		t.Fatalf("query %q: HTTP %d, headers %v, body %s", query, recorder.Code, recorder.Header(), recorder.Body)
 	}
 	return recorder.Body.String()
+}
+
+func TestAuditCredentialStatusTargets(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "test-password")
+	dir := t.TempDir()
+	manager := coreauth.NewManager(nil, nil, nil)
+	for _, index := range []string{"idx-a", "idx-b"} {
+		registerAuthForLookupTest(t, manager, &coreauth.Auth{
+			ID: "runtime-" + index, FileName: "shared.json", Index: index, Provider: "codex",
+			Metadata: map[string]any{"access_token": "metadata-secret"},
+		})
+	}
+	registerAuthForLookupTest(t, manager, &coreauth.Auth{
+		ID: "runtime-key", FileName: "sk-private-value.json", Index: "idx-c", Provider: "codex",
+	})
+	if err := os.WriteFile(filepath.Join(dir, "source.json"), []byte(`{"type":"gemini-cli"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"source.json", "project-b"} {
+		registerAuthForLookupTest(t, manager, pluginVirtualAuthForTest(dir, "source.json", id))
+	}
+	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: dir}, manager)
+	h.SetLogDirectory(dir)
+	engine := gin.New()
+	engine.Use(h.Middleware())
+	const v0 = "/v0/management/auth-files/status"
+	const v8 = "/v8/management/credentials/status"
+	engine.PATCH(v0, h.PatchAuthFileStatus)
+	engine.PATCH(v8, h.PatchAuthFileStatus)
+	for _, tc := range []struct {
+		path, button, body string
+		want               int
+	}{
+		{v0, "accounts.disable", `{"name":"runtime-idx-b","cpamp_physical_name":"forged.json","disabled":true}`, 200},
+		{v8, "accounts.batch_enable", `{"name":"shared.json","auth_index":"idx-a","disabled":false}`, 200},
+		{v0, "accounts.batch_disable", `{"name":"source.json","disabled":true}`, 200},
+		{v0, "", `{"name":"runtime-key","disabled":true}`, 200},
+		{v0, "accounts.enable", `{"name":"shared.json","auth_index":"unknown","disabled":false}`, 404},
+		{v0, "accounts.disable", `{"name":"runtime-idx-a","disabled":true}`, 401},
+	} {
+		req := httptest.NewRequest(http.MethodPatch, tc.path, strings.NewReader(tc.body))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("X-CPAMP-Audit-Button", tc.button)
+		if tc.want != 401 {
+			req.Header.Set("Authorization", "Bearer test-password")
+		}
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s: got %d, want %d", tc.button, rec.Code, tc.want)
+		}
+	}
+	reader := &Handler{logDir: dir}
+	raw := queryAuditStore(t, reader, "", 200)
+	for _, private := range []string{dir, "runtime-", "secret", "sk-private", "forged", "test-password", "unknown"} {
+		if strings.Contains(raw, private) {
+			t.Error("audit leaked private or unverified data")
+		}
+	}
+	var page struct{ Items []auditEvent }
+	if err := json.Unmarshal([]byte(raw), &page); err != nil || len(page.Items) != 6 {
+		t.Fatalf("reading events: %v, count %d", err, len(page.Items))
+	}
+	for i, want := range []auditEvent{
+		{}, {}, {AuthIndex: "idx-c"},
+		{AuthFile: "source.json", AuthCount: 2, Button: "accounts.batch_disable"},
+		{AuthFile: "shared.json", AuthIndex: "idx-a", Button: "accounts.batch_enable"},
+		{AuthFile: "shared.json", AuthIndex: "idx-b", Button: "accounts.disable"},
+	} {
+		got := page.Items[i]
+		if got.AuthFile != want.AuthFile || got.AuthIndex != want.AuthIndex || got.AuthCount != want.AuthCount ||
+			(want.Button != "" && got.Button != want.Button) {
+			t.Errorf("unexpected audit target or control for item %d", i)
+		}
+	}
+	if !strings.Contains(queryAuditStore(t, reader, "q=SHARED", 200), `"total":2`) ||
+		!strings.Contains(queryAuditStore(t, reader, "q=IDX-B", 200), `"total":1`) {
+		t.Error("expected filters to match resolved filenames and indexes")
+	}
 }
 
 func TestAuditStoreQueries(t *testing.T) {

@@ -3050,14 +3050,16 @@ func isPluginVirtualSourceDelete(name string, auth *coreauth.Auth) bool {
 	if !coreauth.IsPluginVirtualAuth(auth) {
 		return true
 	}
+	sourcePath := pluginVirtualSourcePath(auth)
+	return sourcePath != "" && strings.EqualFold(filepath.Base(strings.TrimSpace(name)), filepath.Base(sourcePath))
+}
+
+func pluginVirtualSourcePath(auth *coreauth.Auth) string {
 	sourcePath := strings.TrimSpace(authAttribute(auth, coreauth.AttributeVirtualSource))
 	if sourcePath == "" {
 		sourcePath = strings.TrimSpace(authAttribute(auth, "path"))
 	}
-	if sourcePath == "" {
-		return false
-	}
-	return strings.EqualFold(filepath.Base(strings.TrimSpace(name)), filepath.Base(sourcePath))
+	return sourcePath
 }
 
 func (h *Handler) findAuthForDelete(name string) *coreauth.Auth {
@@ -3537,6 +3539,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": errPluginVirtualAuth.Error()})
 			return
 		}
+		setAuditCredential(c, filepath.Base(pluginVirtualSourcePath(targetAuth)), "")
 		hookAuths, errPatch := h.patchPluginVirtualSourceStatus(ctx, targetAuth, *req.Disabled)
 		if errPatch != nil {
 			status := http.StatusInternalServerError
@@ -3546,6 +3549,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 			c.JSON(status, gin.H{"error": errPatch.Error()})
 			return
 		}
+		c.Set(auditAuthCount, len(hookAuths))
 		locked = false
 		h.authStatusMu.Unlock()
 		if errHook := h.invokePostAuthPersistHooks(ctx, hookAuths); errHook != nil {
@@ -3557,6 +3561,7 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 		return
 	}
 
+	setAuditCredential(c, targetAuth.FileName, lockedAuthIndex(targetAuth))
 	if coreauth.IsConfigAPIKeyAuth(targetAuth) {
 		h.mu.Lock()
 		handled, errToggle := toggleConfigAPIKeyExcludedAll(h.cfg, targetAuth, *req.Disabled)
@@ -3617,10 +3622,7 @@ func (h *Handler) patchPluginVirtualSourceStatus(ctx context.Context, targetAuth
 	if h == nil || h.authManager == nil || targetAuth == nil {
 		return nil, fmt.Errorf("core auth manager unavailable")
 	}
-	sourcePath := strings.TrimSpace(authAttribute(targetAuth, coreauth.AttributeVirtualSource))
-	if sourcePath == "" {
-		sourcePath = strings.TrimSpace(authAttribute(targetAuth, "path"))
-	}
+	sourcePath := pluginVirtualSourcePath(targetAuth)
 	if sourcePath == "" {
 		return nil, errPluginVirtualAuth
 	}
