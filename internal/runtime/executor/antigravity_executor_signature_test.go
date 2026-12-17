@@ -287,9 +287,9 @@ func TestAntigravityStreamObfuscatesSensitiveSystemInstruction(t *testing.T) {
 	}
 
 	body := <-captured
-	got := ojson.GetBytes(body, "request.systemInstruction.parts.1.text").String()
+	got := ojson.GetBytes(body, "request.systemInstruction.parts.0.text").String()
 	want := "You are H\u034Fermes Agent, an intelligent AI assistant created by N\u034Fous R\u034Fesearch."
-	if got != want {
+	if !strings.HasSuffix(got, "\n\n"+want) {
 		t.Fatalf("system instruction = %q, want %q; body=%s", got, want, body)
 	}
 }
@@ -350,9 +350,9 @@ func TestAntigravityExecuteObfuscatesCodexIdentityWithCGJ(t *testing.T) {
 				t.Fatalf("Execute() error = %v", errExec)
 			}
 			body := <-captured
-			got := ojson.GetBytes(body, "request.systemInstruction.parts.1.text").String()
+			got := ojson.GetBytes(body, "request.systemInstruction.parts.0.text").String()
 			want := "You are C\u034Fodex, an agent based on G\u034FPT-5."
-			if got != want {
+			if !strings.HasSuffix(got, "\n\n"+want) {
 				t.Fatalf("systemInstruction = %q, want %q", got, want)
 			}
 			if strings.Contains(got, "\u200B") {
@@ -474,7 +474,7 @@ func TestAntigravitySensitiveWordsReplaceOnlyPreservesToolsAndCountTokens(t *tes
 	}
 	execBody := <-captured
 	wantInstruction := "You are a helpful coding assistant. Keep extra instructions intact."
-	if got := ojson.GetBytes(execBody, "request.systemInstruction.parts.1.text").String(); got != wantInstruction {
+	if got := ojson.GetBytes(execBody, "request.systemInstruction.parts.0.text").String(); !strings.HasSuffix(got, "\n\n"+wantInstruction) {
 		t.Fatalf("Execute systemInstruction = %q, want %q", got, wantInstruction)
 	}
 	if gotToolDesc := ojson.GetBytes(execBody, "request.tools.0.functionDeclarations.0.description").String(); gotToolDesc != "Codex diagnostic tool" {
@@ -488,7 +488,7 @@ func TestAntigravitySensitiveWordsReplaceOnlyPreservesToolsAndCountTokens(t *tes
 		t.Fatalf("CountTokens() error = %v", errCount)
 	}
 	countBody := <-captured
-	if got := ojson.GetBytes(countBody, "request.systemInstruction.parts.1.text").String(); got != wantInstruction {
+	if got := ojson.GetBytes(countBody, "request.systemInstruction.parts.0.text").String(); !strings.HasSuffix(got, "\n\n"+wantInstruction) {
 		t.Fatalf("CountTokens systemInstruction = %q, want %q", got, wantInstruction)
 	}
 }
@@ -835,12 +835,6 @@ func TestAntigravityStreamPrependsLeadingUserAfterReplayInsertsFunctionCall(t *t
 	const sessionID = "replay-insert-at-zero"
 	const nativeID = "call-1"
 	const nativeArgs = `{}`
-	clientID := util.GeminiClaudeToolUseID(nativeID, "run", nativeArgs)
-	item := []byte(`{"type":"function_call_part","contentIndex":0,"partIndex":0,"call_id":"` + nativeID + `","name":"run","args":` + nativeArgs + `,"thoughtSignature":"replay-inserted-call-signature-123456"}`)
-	if !cache.CacheAntigravityReasoningReplayItems("gemini-3.6-flash-high", "responses:"+sessionID, [][]byte{item}) {
-		t.Fatal("failed to cache omitted function call")
-	}
-
 	captured := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, errRead := io.ReadAll(r.Body)
@@ -854,10 +848,17 @@ func TestAntigravityStreamPrependsLeadingUserAfterReplayInsertsFunctionCall(t *t
 	}))
 	defer server.Close()
 
-	payload := []byte(`{"model":"gemini-3.6-flash-high","session_id":"` + sessionID + `","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + clientID + `","content":"ok"}]}],"tools":[{"name":"run","input_schema":{"type":"object"}}]}`)
 	executor := NewAntigravityExecutor(&config.Config{RequestRetry: 1})
 	auth := testAntigravityAuth(server.URL)
 	auth.Metadata["project_id"] = "project-1"
+
+	clientID := util.GeminiClaudeToolUseID(nativeID, "run", nativeArgs)
+	item := []byte(`{"type":"function_call_part","contentIndex":0,"partIndex":0,"call_id":"` + nativeID + `","name":"run","args":` + nativeArgs + `,"thoughtSignature":"` + issue4959GeminiThoughtSignature() + `"}`)
+	if !cache.CacheAntigravityReasoningReplayItems("gemini-3.6-flash-high", testAntigravityScopedReplayKey(auth, "responses:"+sessionID), [][]byte{item}) {
+		t.Fatal("failed to cache omitted function call")
+	}
+
+	payload := []byte(`{"model":"gemini-3.6-flash-high","session_id":"` + sessionID + `","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + clientID + `","content":"ok"}]}],"tools":[{"name":"run","input_schema":{"type":"object"}}]}`)
 	result, errExecute := executor.ExecuteStream(context.Background(), auth, cliproxyexecutor.Request{
 		Model:   "gemini-3.6-flash-high",
 		Payload: payload,
@@ -1184,12 +1185,6 @@ func TestAntigravityExecutorCountTokensReconstructsCompactedClaudeToolCall(t *te
 	nativeSignature := base64.StdEncoding.EncodeToString(encoded)
 	const nativeID = "native-count-token-call"
 	const nativeArgs = `{"command":"true"}`
-	clientID := util.GeminiClaudeToolUseID(nativeID, "Bash", nativeArgs)
-	item := []byte(`{"type":"function_call_part","contentIndex":0,"partIndex":0,"targetOccurrence":0,"call_id":"` + nativeID + `","name":"Bash","args":` + nativeArgs + `,"thoughtSignature":"` + nativeSignature + `"}`)
-	if !cache.CacheAntigravityReasoningReplayItems("gemini-3.6-flash-high", "responses:count-token-replay", [][]byte{item}) {
-		t.Fatal("failed to cache native tool provenance")
-	}
-
 	var upstreamBody []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, errRead := io.ReadAll(r.Body)
@@ -1202,9 +1197,16 @@ func TestAntigravityExecutorCountTokensReconstructsCompactedClaudeToolCall(t *te
 	}))
 	defer server.Close()
 
+	auth := testAntigravityAuth(server.URL)
+	clientID := util.GeminiClaudeToolUseID(nativeID, "Bash", nativeArgs)
+	item := []byte(`{"type":"function_call_part","contentIndex":0,"partIndex":0,"targetOccurrence":0,"call_id":"` + nativeID + `","name":"Bash","args":` + nativeArgs + `,"thoughtSignature":"` + nativeSignature + `"}`)
+	if !cache.CacheAntigravityReasoningReplayItems("gemini-3.6-flash-high", testAntigravityScopedReplayKey(auth, "responses:count-token-replay"), [][]byte{item}) {
+		t.Fatal("failed to cache native tool provenance")
+	}
+
 	payload := []byte(`{"model":"gemini-3.6-flash-high","session_id":"count-token-replay","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + clientID + `","content":"ok"}]}],"tools":[{"name":"Bash","input_schema":{"type":"object","properties":{"command":{"type":"string"}}}}]}`)
 	exec := NewAntigravityExecutor(&config.Config{RequestRetry: 1})
-	_, errCount := exec.CountTokens(context.Background(), testAntigravityAuth(server.URL), cliproxyexecutor.Request{
+	_, errCount := exec.CountTokens(context.Background(), auth, cliproxyexecutor.Request{
 		Model:   "gemini-3.6-flash-high",
 		Payload: payload,
 	}, cliproxyexecutor.Options{
@@ -1240,8 +1242,8 @@ func TestAntigravityExecutorCountTokensReconstructsCompactedClaudeToolCall(t *te
 
 func TestNormalizeAntigravityGeminiFunctionResponseRolesOrdersMixedParallelResponses(t *testing.T) {
 	payload := []byte(`{"request":{"contents":[{"role":"model","parts":[{"functionCall":{"id":"call-1","name":"read","args":{"file":"one"}}},{"functionCall":{"id":"call-2","name":"read","args":{"file":"two"}}}]},{"role":"user","parts":[{"text":"results follow"},{"functionResponse":{"id":"call-2","name":"read","response":{"result":"two"}}},{"text":"continue"},{"functionResponse":{"id":"call-1","name":"read","response":{"result":"one"}}}]}]}}`)
-	if errValidate := internalsignature.ValidateGeminiFunctionCallPairing(payload); errValidate == nil {
-		t.Fatal("permuted input unexpectedly passed function call pairing validation")
+	if errValidate := internalsignature.ValidateGeminiFunctionCallPairing(payload); errValidate != nil {
+		t.Fatalf("ID-matched permuted input should pass pairing validation: %v", errValidate)
 	}
 	output := normalizeAntigravityGeminiFunctionResponseRoles(payload)
 	if got := ojson.GetBytes(output, "request.contents.1.role").String(); got != "user" {

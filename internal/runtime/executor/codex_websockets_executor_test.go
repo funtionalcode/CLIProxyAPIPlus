@@ -524,6 +524,56 @@ func TestExistingWebsocketSessionConnRequiresMatchingHealthyConnection(t *testin
 	}
 }
 
+func TestCodexWebsocketExecuteStreamHandlesNilAuthWithoutPanicking(t *testing.T) {
+	tests := []struct {
+		name       string
+		ctx        context.Context
+		opts       cliproxyexecutor.Options
+		wantStatus int
+	}{
+		{
+			name: "compact stream",
+			ctx:  context.Background(),
+			opts: cliproxyexecutor.Options{
+				Alt: "responses/compact",
+			},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "required websocket",
+			ctx: cliproxyexecutor.WithRequiredUpstreamWebsocket(
+				context.Background(),
+			),
+			opts: cliproxyexecutor.Options{
+				SourceFormat:   sdktranslator.FormatOpenAIResponse,
+				ResponseFormat: sdktranslator.FormatOpenAIResponse,
+				Stream:         true,
+			},
+			wantStatus: http.StatusUpgradeRequired,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := NewCodexWebsocketsExecutor(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
+			_, errExecute := exec.ExecuteStream(tc.ctx, nil, cliproxyexecutor.Request{
+				Model:   "gpt-5.4",
+				Payload: []byte(`{"model":"gpt-5.4","input":[{"type":"message","role":"user","content":"hello"}]}`),
+			}, tc.opts)
+			if errExecute == nil {
+				t.Fatal("ExecuteStream() error = nil, want graceful status error")
+			}
+			status, ok := errExecute.(interface{ StatusCode() int })
+			if !ok {
+				t.Fatalf("ExecuteStream() error = %T %v, want status error", errExecute, errExecute)
+			}
+			if got := status.StatusCode(); got != tc.wantStatus {
+				t.Fatalf("ExecuteStream() status = %d, want %d", got, tc.wantStatus)
+			}
+		})
+	}
+}
+
 func TestCodexAutoExecutorRequiredUpstreamWebsocketRejectsHTTPFallback(t *testing.T) {
 	exec := NewCodexAutoExecutor(&config.Config{SDKConfig: config.SDKConfig{DisableImageGeneration: config.DisableImageGenerationAll}})
 	auth := &cliproxyauth.Auth{
@@ -1641,6 +1691,18 @@ func TestBuildCodexResponsesWebsocketURLRequiresHTTPURL(t *testing.T) {
 	}
 	if _, err := buildCodexResponsesWebsocketURL("https:///responses"); err == nil {
 		t.Fatalf("expected empty host error")
+	}
+}
+
+func TestParseCodexWebsocketErrorRespectsExplicitEventType(t *testing.T) {
+	for _, eventType := range []string{"response.failed", "response.created", "response.output_text.delta"} {
+		payload := []byte(`{"type":"` + eventType + `","status":400,"error":{"type":"invalid_request_error","message":"invalid"}}`)
+		if err, ok := parseCodexWebsocketError(payload); ok || err != nil {
+			t.Errorf("%s must use its event-specific handler, got %v", eventType, err)
+		}
+	}
+	if err, ok := parseCodexWebsocketError([]byte(`{"error":{"type":"usage_limit_reached","message":"limit reached"}}`)); !ok || err == nil {
+		t.Fatal("untyped error envelope must remain supported")
 	}
 }
 
@@ -3523,12 +3585,10 @@ func TestCodexWebsocketReconnectUpgradeRejectionRecordedWhenRequestLogDisabled(t
 			for _, want := range []string{
 				"=== API RESPONSE 1 ===",
 				"Status: 101",
-				"Error: send:",
 				"=== API RESPONSE 2 ===",
 				"Status: 403",
 				"Retry-After: 11",
 				`{"error":{"message":"codex websocket reconnect forbidden"}}`,
-				"Error: dial_retry:",
 			} {
 				if !strings.Contains(rendered, want) {
 					t.Fatalf("deferred API response missing %q:\n%s", want, rendered)
@@ -3586,9 +3646,6 @@ func TestCodexWebsocketReconnectUpgradeRejectionRecordedWhenRequestLogDisabled(t
 			subRendered := string(subVal.(logging.DeferredAPIResponse).RenderAPIResponse())
 			for _, want := range []string{
 				"=== API RESPONSE 1 ===",
-				"Error: send:",
-				"=== API RESPONSE 2 ===",
-				"Error: dial_retry:",
 			} {
 				if !strings.Contains(subRendered, want) {
 					t.Fatalf("transport reconnect response missing %q:\n%s", want, subRendered)
@@ -3635,10 +3692,8 @@ func TestCodexWebsocketReconnectUpgradeRejectionRecordedWhenRequestLogDisabled(t
 				t.Fatal("deferred API response missing on initial invalid-101 handshake")
 			}
 			initRendered := string(initVal.(logging.DeferredAPIResponse).RenderAPIResponse())
-			for _, want := range []string{"Status: 101", "Error: dial:"} {
-				if !strings.Contains(initRendered, want) {
-					t.Fatalf("initial handshake response missing %q:\n%s", want, initRendered)
-				}
+			if !strings.Contains(initRendered, "Status: 101") || strings.Contains(initRendered, "Error: dial:") {
+				t.Fatalf("initial handshake response must contain only upstream details:\n%s", initRendered)
 			}
 		})
 	}

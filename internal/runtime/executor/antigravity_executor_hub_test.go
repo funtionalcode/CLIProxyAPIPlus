@@ -93,7 +93,7 @@ func TestAntigravityHubFeaturesAcrossExecutionPaths(t *testing.T) {
 						if !strings.Contains(wire.Get("request.systemInstruction.parts.0.text").String(), "Hub "+profile.Version+", "+profile.OS+"/"+profile.Arch) {
 							t.Fatal("prompt profile differs from final HTTP headers")
 						}
-						if wire.Get("request.systemInstruction.parts.1.text").String() != "Caller contract: JSON only." {
+						if !strings.HasSuffix(wire.Get("request.systemInstruction.parts.0.text").String(), "\n\nCaller contract: JSON only.") {
 							t.Fatal("caller system instruction changed")
 						}
 						wantLocale := helps.AntigravityProfile(cfg, auth).Locale

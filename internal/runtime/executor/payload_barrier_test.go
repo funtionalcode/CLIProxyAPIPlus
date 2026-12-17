@@ -106,7 +106,7 @@ func TestPayloadBarrierAntigravityRebuiltAttempts(t *testing.T) {
 	executor := NewAntigravityExecutor(cfg)
 	auth := &cliproxyauth.Auth{Metadata: map[string]any{"project_id": "project-test"}}
 	for attempt := 0; attempt < 2; attempt++ {
-		request, errBuild := executor.buildRequest(ctx, auth, "token", req.Model, body, attempt == 1, "", "https://example.invalid", helps.AntigravitySessionScope{Conversation: "injected-session"})
+		request, errBuild := executor.buildRequestWithScope(ctx, auth, "token", req.Model, body, attempt == 1, "", "https://example.invalid", helps.AntigravitySessionScope{Conversation: "injected-session"})
 		if errBuild != nil {
 			t.Fatal(errBuild)
 		}
@@ -141,7 +141,7 @@ func TestPayloadBarrierAntigravityHubMetadataOverrides(t *testing.T) {
 			body := []byte(`{"request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
 			req := cliproxyexecutor.Request{Model: model, Payload: body}
 			ctx := helps.WithPayloadFinalizer(context.Background(), helps.NewPayloadFinalizer(cfg, "antigravity", model, "antigravity", "request", body, req, cliproxyexecutor.Options{}))
-			request, errBuild := executor.buildRequest(ctx, auth, "token", model, body, stream, "", "https://example.invalid", helps.AntigravitySessionScope{Conversation: "session"})
+			request, errBuild := executor.buildRequestWithScope(ctx, auth, "token", model, body, stream, "", "https://example.invalid", helps.AntigravitySessionScope{Conversation: "session"})
 			if errBuild != nil {
 				t.Fatal(errBuild)
 			}
@@ -186,8 +186,11 @@ func TestPayloadBarrierXAIWebsocketRetry(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "grok-4.3"}
 	body := []byte(`{"previous_response_id":"previous","input":[{"content":"first"},{"content":"second"}]}`)
 	finalize := helps.NewPayloadFinalizer(cfg, "xai", req.Model, "codex", "", body, req, cliproxyexecutor.Options{})
-	first := buildXAIWebsocketRequestBody(body, finalize)
-	retry := buildXAIWebsocketRequestBody(body, finalize)
+	doc := ojson.NewDoc(body)
+	normalizeXAIWebsocketRequestDoc(doc)
+	finalize.FinalizeDoc(doc)
+	first := buildXAIWebsocketRequestBodyDoc(doc)
+	retry := buildXAIWebsocketRequestBodyDoc(ojson.NewDoc(first))
 	if !bytes.Equal(first, retry) {
 		t.Fatalf("retry changed configured body: %s != %s", first, retry)
 	}

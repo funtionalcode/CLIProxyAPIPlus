@@ -41,7 +41,7 @@ func TestConfigV8SharedUpstreamRoundTrip(t *testing.T) {
 	if got := request(http.MethodGet, "upstream/codex/stream-bootstrap-buffering", "", http.StatusOK); got != "true" {
 		t.Fatalf("historical shared field was not exposed at upstream: %s", got)
 	}
-	if data, errRead := os.ReadFile(file); errRead != nil || string(data) != raw {
+	if data, errRead := os.ReadFile(file); errRead != nil || config.ComputeSourceHash(data) != cfg.SourceHash {
 		t.Fatal("GET rewrote the historical document")
 	}
 	request(http.MethodPut, "upstream/codex/stream-bootstrap-buffering", "false", http.StatusOK)
@@ -81,6 +81,8 @@ func TestConfigV8RequestLogSelectorCapabilityAndPatch(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, []byte(raw), 0600))
 	cfg, errLoad := config.LoadConfig(file)
 	require.NoError(t, errLoad)
+	beforeGet, errRead := os.ReadFile(file)
+	require.NoError(t, errRead)
 	h := &Handler{cfg: cfg, configFilePath: file}
 	router := gin.New()
 	for _, method := range []string{http.MethodGet, http.MethodPatch} {
@@ -97,7 +99,7 @@ func TestConfigV8RequestLogSelectorCapabilityAndPatch(t *testing.T) {
 	assert.Equal(t, "no-store", get.Header().Get("Cache-Control"))
 	saved, errRead := os.ReadFile(file)
 	require.NoError(t, errRead)
-	assert.Equal(t, raw, string(saved), "capability GET must not persist projected defaults")
+	assert.Equal(t, string(beforeGet), string(saved), "capability GET must not persist projected defaults")
 
 	patch := httptest.NewRequest(http.MethodPatch, "/v8/management/config/observability/logs", strings.NewReader(`{"request-log-models":["gpt-5"],"request-log-usernames":["Ren\u00e9"]}`))
 	patch.Header.Set("If-Match", get.Header().Get("ETag"))

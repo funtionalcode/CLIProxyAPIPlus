@@ -92,7 +92,8 @@ func TestPluginErrorCarriesRetryAfterIntoCooldownAndHTTPHeader(t *testing.T) {
 	if errExec == nil {
 		t.Fatal("authMgr.Execute returned nil error")
 	}
-	// Pool exhaustion reports the stored cooldown, including the 10s quota floor.
+	// MarkResult clamps the 7s Retry-After hint up to the 10s quota cooldown
+	// floor for both the model state and the terminal pool Retry-After header.
 	if got := coreauth.SafeResponseHeaders(errExec).Get("Retry-After"); got != "10" {
 		t.Fatalf("SafeResponseHeaders(errExec) Retry-After = %q, want 10", got)
 	}
@@ -102,7 +103,7 @@ func TestPluginErrorCarriesRetryAfterIntoCooldownAndHTTPHeader(t *testing.T) {
 	}
 	state := updated.ModelStates[model]
 	if state == nil || !state.NextRetryAfter.After(before.Add(9*time.Second)) {
-		t.Fatalf("model NextRetryAfter = %v, want at least %v (10s cooldown floor)", state, before.Add(9*time.Second))
+		t.Fatalf("model NextRetryAfter = %v, want at least %v (10s cooldown floor)", state, before.Add(10*time.Second))
 	}
 }
 

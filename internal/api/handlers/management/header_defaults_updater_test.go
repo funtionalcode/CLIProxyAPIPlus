@@ -127,7 +127,9 @@ func TestHeaderVersionsRespectConcurrentOptOutAndEdits(t *testing.T) {
 		if err = h.applyHeaderVersions(context.Background(), headerdefaults.Versions{Codex: "0.166.0"}); err != nil {
 			t.Fatal(err)
 		}
-		loaded, err := config.LoadConfig(path)
+		updated, errRead := os.ReadFile(path)
+		if errRead != nil {t.Fatal(errRead)}
+		loaded, err := config.ParseConfigBytes(updated)
 		if err != nil {
 			t.Fatal(err)
 		}

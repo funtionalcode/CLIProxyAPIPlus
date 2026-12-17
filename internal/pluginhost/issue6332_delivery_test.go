@@ -2,6 +2,8 @@ package pluginhost
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -185,7 +187,11 @@ func TestIssue6332PluginNestedDelivery(t *testing.T) {
 			} else {
 				readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancelRead()
-				items, _, _, errGet := cache.GetAntigravityReasoningReplayItemsWithSnapshotRequired(readCtx, model, "responses:"+t.Name())
+				grant := sha256.Sum256([]byte("\x00token"))
+				scope := "id:" + auth.ID + "\x00grant:" + hex.EncodeToString(grant[:8]) + "\x00project"
+				digest := sha256.Sum256([]byte(scope))
+				replayKey := "auth:" + hex.EncodeToString(digest[:]) + ":responses:" + t.Name()
+				items, _, _, errGet := cache.GetAntigravityReasoningReplayItemsWithSnapshotRequired(readCtx, model, replayKey)
 				if errGet != nil || (len(items) > 0) != (mode == "cancel_complete") {
 					t.Errorf("replay must follow upstream completeness, not delivery: %v, %v", items, errGet)
 				}

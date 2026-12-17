@@ -2,6 +2,8 @@ package openai
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -27,6 +29,14 @@ import (
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
+
+// These fixtures use token=token and project_id=project. Replay is credential scoped.
+func issue6332ReplayKey(authID, sessionID string) string {
+	grant := sha256.Sum256([]byte("\x00token"))
+	scope := "id:" + authID + "\x00grant:" + hex.EncodeToString(grant[:8]) + "\x00project"
+	digest := sha256.Sum256([]byte(scope))
+	return "auth:" + hex.EncodeToString(digest[:]) + ":responses:" + sessionID
+}
 
 type issue6332Capture struct {
 	records chan usage.Record
@@ -346,7 +356,7 @@ func TestIssue6332ReasoningReplayTwoTurns(t *testing.T) {
 			first := `{"model":"gemini-3.7-flash","input":[{"role":"user","content":"hello"}],"stream":true,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"key":{"type":"string"}}}}]}`
 			downstream := call(first)
 			<-requests
-			items, ok := cache.GetAntigravityReasoningReplayItems(model, "responses:"+session)
+			items, ok := cache.GetAntigravityReasoningReplayItems(model, issue6332ReplayKey(auth.ID, session))
 
 			if !ok || len(items) == 0 {
 				t.Error("complete upstream output did not commit reasoning replay")
