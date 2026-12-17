@@ -135,6 +135,7 @@ retain the corresponding business operation's fields.
 | `/routing/cooldown/reset` | POST | Clear credential cooldown. |
 | `/routing/model-definitions/<channel>` | GET | Get model definitions. |
 | `/observability/logs` | GET, DELETE | Read or clear application logs. |
+| `/observability/logs/audit` | GET | List management audit events, newest first. |
 | `/observability/logs/errors` | GET | List error-log files. |
 | `/observability/logs/errors/<name>` | GET | Download an error-log file. |
 | `/observability/logs/requests/<id>` | GET | Get a request log. |
@@ -159,6 +160,31 @@ retain the corresponding business operation's fields.
 | `/plugins/store` | GET | List the plugin store (supports optional `?refresh=true` to bypass cached release checks). |
 | `/plugins/store/<id>/install` | POST | Install or update a plugin. |
 | `/plugins/<id>/quota` | GET, POST, DELETE | Read, fetch, or reset plugin quota. |
+
+## Management audit log
+
+`GET /v8/management/observability/logs/audit` requires management access. It returns
+`items`, `page`, `pageSize`, `total` and `totalPages`. Use `page` (starting at 1),
+`page_size` (1–100), `method`, `result` (`success` or `failure`), `q` (case-insensitive
+substring of action, button ID, route or source IP) and inclusive `from`/`to` (Unix seconds or RFC 3339).
+
+Events cover built-in management writes, access denials, OAuth starts and sensitive
+downloads on both management API versions. Ordinary reads, dedicated quota fetches
+and proxied GET, HEAD and OPTIONS requests are excluded.
+Each item contains `id`, `timestamp` (Unix seconds), `action`, `method`, `route` (template),
+`clientIp`, `status` and `durationMs`. Proxied writes report the upstream status when
+available. Source IP follows the trusted proxy configuration; a shared key cannot
+identify an individual operator. Raw headers, query strings and bodies are not stored.
+
+The optional `button` field identifies the panel control, e.g. `accounts.batch_disable`.
+It is an advisory client label from `X-CPAMP-Audit-Button`, accepted only for known
+controls on matching routes and never on authentication failures. It does not prove
+who made the request or override the action or status. A single click can produce
+multiple events, one per audited request.
+
+The last 10,000 events are kept in `audit/events.db` under the CPA log directory.
+Logging is independent of request and file logging. Clearing application logs leaves
+the audit database intact. A persistence error is logged without blocking the action.
 
 ## OAuth
 

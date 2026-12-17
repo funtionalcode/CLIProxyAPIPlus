@@ -148,6 +148,9 @@ func (h *Handler) APICall(c *gin.Context) {
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(body.Method))
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		c.Set(auditReadOnlyCall, true)
+	}
 	if method == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing method"})
 		return
@@ -296,6 +299,7 @@ func (h *Handler) APICall(c *gin.Context) {
 		Header:     resp.Header,
 		Body:       responseBodyText,
 	}
+	c.Set(auditUpstreamStatus, resp.StatusCode)
 
 	// If this is a GitHub Copilot token endpoint response, try to enrich with quota information
 	if resp.StatusCode == http.StatusOK &&

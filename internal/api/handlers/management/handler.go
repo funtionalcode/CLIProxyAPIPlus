@@ -54,6 +54,7 @@ type Handler struct {
 	allowRemoteOverride     bool
 	envSecret               string
 	logDir                  string
+	auditMu                 sync.Mutex
 	postAuthHook            coreauth.PostAuthHook
 	postAuthPersistHook     coreauth.PostAuthHook
 	pluginHost              *pluginhost.Host
@@ -376,12 +377,15 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 			provided = c.GetHeader("X-Management-Key")
 		}
 
+		started := time.Now()
 		allowed, statusCode, errMsg := h.AuthenticateManagementKey(clientIP, localClient, provided)
 		if !allowed {
 			c.AbortWithStatusJSON(statusCode, gin.H{"error": errMsg})
+			h.recordAudit(c, clientIP, started, "auth_denied")
 			return
 		}
 		c.Next()
+		h.recordAudit(c, clientIP, started, managementAction(c))
 	}
 }
 
